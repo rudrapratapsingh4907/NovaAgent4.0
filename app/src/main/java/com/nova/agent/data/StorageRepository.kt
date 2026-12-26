@@ -1,0 +1,106 @@
+package com.nova.agent.data
+
+import android.content.Context
+import org.json.JSONArray
+import org.json.JSONObject
+
+class StorageRepository(context: Context) {
+    private val store = context.getSharedPreferences("nova_storage", Context.MODE_PRIVATE)
+
+    fun loadSettings(): AppSettings = AppSettings(
+        geminiApiKey = store.getString("api_key", "").orEmpty(),
+        geminiModel = store.getString("model", "gemini-2.5-flash") ?: "gemini-2.5-flash",
+        autoSpeak = store.getBoolean("auto_speak", true),
+        speechRate = store.getFloat("speech_rate", 1.0f),
+        userName = store.getString("user_name", "").orEmpty()
+    )
+
+    fun saveSettings(s: AppSettings) {
+        store.edit()
+            .putString("api_key", s.geminiApiKey.trim())
+            .putString("model", s.geminiModel.trim().ifEmpty { "gemini-2.5-flash" })
+            .putBoolean("auto_speak", s.autoSpeak)
+            .putFloat("speech_rate", s.speechRate.coerceIn(0.6f, 1.8f))
+            .putString("user_name", s.userName.trim())
+            .apply()
+    }
+
+    fun loadNotes(): List<NoteItem> {
+        val text = store.getString("notes", null) ?: return emptyList()
+        return runCatching {
+            val arr = JSONArray(text)
+            (0 until arr.length()).map { idx ->
+                val item = arr.getJSONObject(idx)
+                NoteItem(
+                    id = item.getString("id"),
+                    content = item.getString("content"),
+                    isDone = item.optBoolean("done", false),
+                    createdAt = item.optLong("ts", System.currentTimeMillis())
+                )
+            }
+        }.getOrElse { emptyList() }
+    }
+
+    fun saveNotes(notes: List<NoteItem>) {
+        val arr = JSONArray()
+        for (n in notes) {
+            arr.put(
+                JSONObject()
+                    .put("id", n.id)
+                    .put("content", n.content)
+                    .put("done", n.isDone)
+                    .put("ts", n.createdAt)
+            )
+        }
+        store.edit().putString("notes", arr.toString()).apply()
+    }
+
+    fun loadMessages(): List<ChatMessage> {
+        val text = store.getString("chat", null) ?: return emptyList()
+        return runCatching {
+            val arr = JSONArray(text)
+            (0 until arr.length()).map { idx ->
+                val o = arr.getJSONObject(idx)
+                val actArr = o.optJSONArray("acts") ?: JSONArray()
+                val badges = (0 until actArr.length()).map { k ->
+                    val b = actArr.getJSONObject(k)
+                    ActionBadge(b.getString("label"), b.optBoolean("ok", true))
+                }
+                ChatMessage(
+                    id = o.getString("id"),
+                    sender = if (o.optString("who") == "USER") MessageSender.USER else MessageSender.AGENT,
+                    text = o.getString("msg"),
+                    timestamp = o.optLong("ts", System.currentTimeMillis()),
+                    source = if (o.optString("src") == "VOICE") InputSource.VOICE else InputSource.TEXT,
+                    actions = badges,
+                    usedGemini = o.optBoolean("ai", false)
+                )
+            }
+        }.getOrElse { emptyList() }
+    }
+
+    fun saveMessages(messages: List<ChatMessage>) {
+        val arr = JSONArray()
+        for (m in messages.takeLast(80)) {
+            val actArr = JSONArray()
+            for (b in m.actions) {
+                actArr.put(JSONObject().put("label", b.label).put("ok", b.success))
+            }
+            arr.put(
+                JSONObject()
+                    .put("id", m.id)
+                    .put("who", m.sender.name)
+                    .put("msg", m.text)
+                    .put("ts", m.timestamp)
+                    .put("src", m.source.name)
+                    .put("acts", actArr)
+                    .put("ai", m.usedGemini)
+            )
+        }
+        store.edit().putString("chat", arr.toString()).apply()
+    }
+
+    fun clearMessages() {
+        store.edit().remove("chat").apply()
+    }
+}
