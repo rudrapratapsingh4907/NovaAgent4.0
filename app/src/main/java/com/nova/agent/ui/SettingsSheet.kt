@@ -323,7 +323,7 @@ fun SettingsSheet(
                 OutlinedTextField(
                     value = model,
                     onValueChange = { model = it },
-                    label = { Text("Gemini Model (e.g. gemini-2.5-flash)") },
+                    label = { Text("Gemini Model (e.g. gemini-helium)") },
                     singleLine = true,
                     shape = RoundedCornerShape(12.dp),
                     colors = OutlinedTextFieldDefaults.colors(
@@ -334,6 +334,27 @@ fun SettingsSheet(
                     ),
                     modifier = Modifier.fillMaxWidth()
                 )
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    listOf("gemini-helium", "gemini-3.5-flash-lite").forEach { preset ->
+                        val selected = model.trim().equals(preset, ignoreCase = true)
+                        OutlinedButton(
+                            onClick = { model = preset },
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text(
+                                text = preset,
+                                fontSize = 11.sp,
+                                color = if (selected) AccentCyan else TextSecondary,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
             }
 
             Spacer(Modifier.height(18.dp))

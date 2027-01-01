@@ -38,7 +38,7 @@ data class NoteItem(
 
 data class AppSettings(
     val geminiApiKey: String = "",
-    val geminiModel: String = "gemini-2.5-flash",
+    val geminiModel: String = "gemini-helium",
     val autoSpeak: Boolean = true,
     val speechRate: Float = 1.0f,
     val userName: String = "",
