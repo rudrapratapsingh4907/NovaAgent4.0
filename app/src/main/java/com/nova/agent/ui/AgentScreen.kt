@@ -19,7 +19,6 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -42,18 +41,25 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.AccessibilityNew
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.BubbleChart
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.NoteAlt
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material.icons.rounded.WarningAmber
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
@@ -75,11 +81,14 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.nova.agent.data.ActionBadge
+import com.nova.agent.data.AgentPhase
 import com.nova.agent.data.ChatMessage
 import com.nova.agent.data.InputSource
+import com.nova.agent.data.LiveAgentState
 import com.nova.agent.data.MessageSender
 import com.nova.agent.ui.theme.AccentCyan
 import com.nova.agent.ui.theme.AccentIndigo
@@ -97,23 +106,30 @@ import com.nova.agent.ui.theme.TextSecondary
 @Composable
 fun AgentScreen(
     viewModel: AgentViewModel,
+    hasOverlayPermission: Boolean,
     showMicDeniedNotice: Boolean,
     onDismissMicNotice: () -> Unit,
+    onOpenAccessibilitySettings: () -> Unit,
+    onOpenOverlaySettings: () -> Unit,
     onMicClick: () -> Unit
 ) {
     val messages by viewModel.messages.collectAsState()
     val settings by viewModel.settings.collectAsState()
     val notes by viewModel.notes.collectAsState()
     val isListening by viewModel.isListening.collectAsState()
+    val isWakeListening by viewModel.isWakeListening.collectAsState()
     val isSpeaking by viewModel.isSpeaking.collectAsState()
     val isThinking by viewModel.isThinking.collectAsState()
     val partialTranscript by viewModel.partialTranscript.collectAsState()
     val rmsLevel by viewModel.rmsLevel.collectAsState()
     val statusBanner by viewModel.statusBanner.collectAsState()
+    val liveState by viewModel.liveState.collectAsState()
+    val isAccessibilityEnabled by viewModel.isAccessibilityEnabled.collectAsState()
 
     var inputText by remember { mutableStateOf("") }
     var showNotesSheet by remember { mutableStateOf(false) }
     var showSettingsSheet by remember { mutableStateOf(false) }
+    var dismissSetupCard by remember { mutableStateOf(false) }
 
     val listState = rememberLazyListState()
     val focusManager = LocalFocusManager.current
@@ -126,14 +142,14 @@ fun AgentScreen(
     }
 
     val quickPrompts = listOf(
+        "Screen pe kya hai?",
+        "YouTube kholo aur lofi bajao",
+        "Scroll down",
         "Turn on flashlight",
         "Set a 5 minute timer",
-        "Open YouTube",
         "What's my battery?",
         "Add note: Buy milk",
-        "Open Wi-Fi settings",
-        "Calculate 45 * 12",
-        "Tell me a joke"
+        "Open Wi-Fi settings"
     )
 
     Column(
@@ -153,16 +169,14 @@ fun AgentScreen(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 12.dp)
+                .padding(horizontal = 16.dp, vertical = 10.dp)
         ) {
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
                     .size(40.dp)
                     .clip(CircleShape)
-                    .background(
-                        Brush.linearGradient(listOf(AccentIndigo, AccentCyan))
-                    )
+                    .background(Brush.linearGradient(listOf(AccentIndigo, AccentCyan)))
             ) {
                 Icon(
                     imageVector = Icons.Rounded.AutoAwesome,
@@ -183,19 +197,49 @@ fun AgentScreen(
                 )
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     val aiConnected = settings.geminiApiKey.isNotBlank()
+                    val statusColor = when {
+                        isAccessibilityEnabled && aiConnected -> SuccessGreen
+                        aiConnected || isAccessibilityEnabled -> AccentCyan
+                        else -> Color(0xFFFBBF24)
+                    }
+                    val statusText = buildString {
+                        append(if (aiConnected) "Gemini AI" else "Built-in")
+                        append(if (isAccessibilityEnabled) " · Screen ON" else " · Screen OFF")
+                        if (isWakeListening) append(" · Wake")
+                    }
                     Box(
                         modifier = Modifier
                             .size(7.dp)
                             .clip(CircleShape)
-                            .background(if (aiConnected) SuccessGreen else AccentCyan)
+                            .background(statusColor)
                     )
                     Spacer(Modifier.width(6.dp))
                     Text(
-                        text = if (aiConnected) "Gemini AI Mode" else "Built-in Mode",
-                        fontSize = 12.sp,
-                        color = TextSecondary
+                        text = statusText,
+                        fontSize = 11.5.sp,
+                        color = TextSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
+            }
+
+            // Floating Bubble quick toggle
+            IconButton(
+                onClick = {
+                    val ok = viewModel.toggleOverlayQuick()
+                    if (!ok) onOpenOverlaySettings()
+                }
+            ) {
+                Icon(
+                    imageVector = if (settings.overlayEnabled && hasOverlayPermission) {
+                        Icons.Rounded.BubbleChart
+                    } else {
+                        Icons.Rounded.Layers
+                    },
+                    contentDescription = "Toggle floating voice bubble",
+                    tint = if (settings.overlayEnabled && hasOverlayPermission) SuccessGreen else TextSecondary
+                )
             }
 
             // Notes button with count badge
@@ -251,6 +295,19 @@ fun AgentScreen(
             }
         }
 
+        // Compact Permission Readiness Strip (only when Screen Control or Overlay needs setup)
+        AnimatedVisibility(
+            visible = !dismissSetupCard && (!isAccessibilityEnabled || !hasOverlayPermission)
+        ) {
+            SetupReadinessStrip(
+                accessibilityEnabled = isAccessibilityEnabled,
+                overlayEnabled = hasOverlayPermission,
+                onEnableAccessibility = onOpenAccessibilitySettings,
+                onEnableOverlay = onOpenOverlaySettings,
+                onDismiss = { dismissSetupCard = true }
+            )
+        }
+
         // Optional status / permission notice banners
         AnimatedVisibility(visible = showMicDeniedNotice) {
             NoticeBanner(
@@ -278,6 +335,8 @@ fun AgentScreen(
                     userName = settings.userName,
                     isListening = isListening,
                     isSpeaking = isSpeaking,
+                    isAccessibilityEnabled = isAccessibilityEnabled,
+                    overlayActive = settings.overlayEnabled && hasOverlayPermission,
                     rmsLevel = rmsLevel,
                     quickPrompts = quickPrompts,
                     onOrbTap = onMicClick,
@@ -298,7 +357,11 @@ fun AgentScreen(
                     }
                     if (isThinking) {
                         item {
-                            ThinkingBubble()
+                            LiveTaskTrackerCard(
+                                state = liveState,
+                                onStop = { viewModel.cancelActiveTask() },
+                                onConfirm = { approved -> viewModel.respondToConfirmation(approved) }
+                            )
                         }
                     }
                 }
@@ -306,7 +369,7 @@ fun AgentScreen(
         }
 
         // Quick suggestions strip when chat is active
-        if (messages.isNotEmpty() && !isListening) {
+        if (messages.isNotEmpty() && !isListening && !isThinking) {
             Row(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier
@@ -342,7 +405,7 @@ fun AgentScreen(
                 )
                 Spacer(Modifier.width(10.dp))
                 Text(
-                    text = partialTranscript.ifBlank { "Listening... speak your command" },
+                    text = partialTranscript.ifBlank { "Listening... boliye apna command" },
                     color = TextPrimary,
                     fontSize = 14.sp,
                     modifier = Modifier.weight(1f)
@@ -375,7 +438,6 @@ fun AgentScreen(
                     .fillMaxWidth()
                     .padding(horizontal = 14.dp, vertical = 12.dp)
             ) {
-                // Mic button with pulse while listening
                 val micScale = if (isListening) 1.08f + (rmsLevel * 0.16f) else 1f
                 Box(
                     contentAlignment = Alignment.Center,
@@ -384,29 +446,30 @@ fun AgentScreen(
                         .scale(micScale)
                         .clip(CircleShape)
                         .background(
-                            if (isListening) {
+                            if (isListening || isThinking) {
                                 Brush.linearGradient(listOf(ErrorCoral, Color(0xFFFB7185)))
                             } else {
                                 Brush.linearGradient(listOf(AccentIndigo, AccentViolet))
                             }
                         )
-                        .clickable { onMicClick() }
+                        .clickable {
+                            if (isThinking) viewModel.cancelActiveTask() else onMicClick()
+                        }
                 ) {
                     Icon(
-                        imageVector = if (isListening) Icons.Rounded.Stop else Icons.Rounded.Mic,
-                        contentDescription = "Speak command",
+                        imageVector = if (isListening || isThinking) Icons.Rounded.Stop else Icons.Rounded.Mic,
+                        contentDescription = if (isThinking) "Stop task" else "Speak command",
                         tint = Color.White,
                         modifier = Modifier.size(24.dp)
                     )
                 }
 
-                // Text input box
                 OutlinedTextField(
                     value = inputText,
                     onValueChange = { inputText = it },
                     placeholder = {
                         Text(
-                            text = "Type or tap mic...",
+                            text = if (isThinking) "Type 'stop' to cancel..." else "Type or tap mic...",
                             color = TextSecondary,
                             fontSize = 14.sp
                         )
@@ -434,8 +497,7 @@ fun AgentScreen(
                     modifier = Modifier.weight(1f)
                 )
 
-                // Send button
-                val canSend = inputText.isNotBlank() && !isThinking
+                val canSend = inputText.isNotBlank()
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
@@ -472,10 +534,206 @@ fun AgentScreen(
     if (showSettingsSheet) {
         SettingsSheet(
             settings = settings,
+            isAccessibilityEnabled = isAccessibilityEnabled,
+            hasOverlayPermission = hasOverlayPermission,
+            onOpenAccessibilitySettings = onOpenAccessibilitySettings,
+            onOpenOverlaySettings = onOpenOverlaySettings,
             onSave = { viewModel.saveSettings(it) },
             onClearChat = { viewModel.clearChat() },
             onDismiss = { showSettingsSheet = false }
         )
+    }
+}
+
+@Composable
+private fun SetupReadinessStrip(
+    accessibilityEnabled: Boolean,
+    overlayEnabled: Boolean,
+    onEnableAccessibility: () -> Unit,
+    onEnableOverlay: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 4.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .background(BgCard)
+            .border(1.dp, AccentIndigo.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
+            .padding(horizontal = 12.dp, vertical = 10.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(
+                imageVector = Icons.Rounded.AccessibilityNew,
+                contentDescription = null,
+                tint = AccentCyan,
+                modifier = Modifier.size(18.dp)
+            )
+            Spacer(Modifier.width(8.dp))
+            Text(
+                text = "Enable full app & background control",
+                fontSize = 12.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = TextPrimary,
+                modifier = Modifier.weight(1f)
+            )
+            IconButton(onClick = onDismiss, modifier = Modifier.size(22.dp)) {
+                Icon(
+                    imageVector = Icons.Rounded.Close,
+                    contentDescription = "Hide",
+                    tint = TextSecondary,
+                    modifier = Modifier.size(15.dp)
+                )
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (!accessibilityEnabled) {
+                SmallSetupChip(
+                    label = "Enable Screen Control",
+                    onClick = onEnableAccessibility,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+            if (!overlayEnabled) {
+                SmallSetupChip(
+                    label = "Allow Floating Orb",
+                    onClick = onEnableOverlay,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SmallSetupChip(
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(AccentIndigo.copy(alpha = 0.25f))
+            .border(1.dp, AccentIndigo.copy(alpha = 0.65f), RoundedCornerShape(10.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 7.dp)
+    ) {
+        Text(
+            text = label,
+            fontSize = 11.5.sp,
+            fontWeight = FontWeight.Medium,
+            color = TextPrimary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
+private fun LiveTaskTrackerCard(
+    state: LiveAgentState,
+    onStop: () -> Unit,
+    onConfirm: (Boolean) -> Unit
+) {
+    val isConfirm = state.phase == AgentPhase.AWAITING_CONFIRMATION && state.pendingConfirmation != null
+    val borderColor = if (isConfirm) Color(0xFFF59E0B) else AccentCyan.copy(alpha = 0.55f)
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(BgCard)
+            .border(1.dp, borderColor, RoundedCornerShape(16.dp))
+            .padding(14.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            if (isConfirm) {
+                Icon(
+                    imageVector = Icons.Rounded.WarningAmber,
+                    contentDescription = null,
+                    tint = Color(0xFFF59E0B),
+                    modifier = Modifier.size(18.dp)
+                )
+            } else {
+                CircularProgressIndicator(
+                    strokeWidth = 2.dp,
+                    color = AccentCyan,
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+            Spacer(Modifier.width(10.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = state.headline,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = TextPrimary
+                )
+                if (state.detail.isNotBlank()) {
+                    Text(
+                        text = state.detail,
+                        fontSize = 12.sp,
+                        color = TextSecondary
+                    )
+                }
+            }
+            if (!isConfirm) {
+                OutlinedButton(
+                    onClick = onStop,
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Stop,
+                        contentDescription = null,
+                        tint = ErrorCoral,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text("Stop", fontSize = 11.5.sp, color = ErrorCoral)
+                }
+            }
+        }
+
+        if (state.stepLogs.isNotEmpty()) {
+            Spacer(Modifier.height(8.dp))
+            state.stepLogs.takeLast(4).forEach { log ->
+                Text(
+                    text = "• $log",
+                    fontSize = 11.sp,
+                    color = TextSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+
+        if (isConfirm) {
+            Spacer(Modifier.height(10.dp))
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                OutlinedButton(
+                    onClick = { onConfirm(false) },
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("Cancel", color = ErrorCoral)
+                }
+                Button(
+                    onClick = { onConfirm(true) },
+                    shape = RoundedCornerShape(10.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = SuccessGreen),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("Yes, Proceed", color = Color(0xFF042F2E), fontWeight = FontWeight.Bold)
+                }
+            }
+        }
     }
 }
 
@@ -485,6 +743,8 @@ private fun WelcomeHero(
     userName: String,
     isListening: Boolean,
     isSpeaking: Boolean,
+    isAccessibilityEnabled: Boolean,
+    overlayActive: Boolean,
     rmsLevel: Float,
     quickPrompts: List<String>,
     onOrbTap: () -> Unit,
@@ -513,7 +773,6 @@ private fun WelcomeHero(
             .fillMaxSize()
             .padding(horizontal = 24.dp)
     ) {
-        // Outer glow ring
         Box(
             contentAlignment = Alignment.Center,
             modifier = Modifier
@@ -552,7 +811,7 @@ private fun WelcomeHero(
             }
         }
 
-        Spacer(Modifier.height(20.dp))
+        Spacer(Modifier.height(18.dp))
 
         Text(
             text = if (userName.isNotBlank()) "Hi $userName, I'm Nova" else "Hi, I'm Nova",
@@ -564,15 +823,20 @@ private fun WelcomeHero(
         Spacer(Modifier.height(8.dp))
 
         Text(
-            text = if (isListening) "I'm listening... go ahead!"
-            else "Tap the orb to speak, or type below.\nI can run actions right on your phone.",
-            fontSize = 14.sp,
+            text = when {
+                isListening -> "Sun raha hoon... boliye!"
+                isAccessibilityEnabled && overlayActive ->
+                    "Screen Control & Floating Orb ready.\nKisi bhi app par bolkar kaam karayein."
+                else ->
+                    "Main app khol kar uske andar UI dekh sakta hoon,\nbolkar aur background se multi-step kaam kar sakta hoon."
+            },
+            fontSize = 13.5.sp,
             lineHeight = 20.sp,
             textAlign = TextAlign.Center,
             color = TextSecondary
         )
 
-        Spacer(Modifier.height(26.dp))
+        Spacer(Modifier.height(22.dp))
 
         FlowRow(
             horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
@@ -617,7 +881,7 @@ private fun MessageBubble(
     ) {
         Column(
             horizontalAlignment = if (isUser) Alignment.End else Alignment.Start,
-            modifier = Modifier.widthIn(max = 300.dp)
+            modifier = Modifier.widthIn(max = 310.dp)
         ) {
             Box(
                 modifier = Modifier
@@ -646,7 +910,13 @@ private fun MessageBubble(
                     .padding(horizontal = 14.dp, vertical = 10.dp)
             ) {
                 Column {
-                    if (isUser && message.source == InputSource.VOICE) {
+                    if (isUser && message.source != InputSource.TEXT) {
+                        val sourceLabel = when (message.source) {
+                            InputSource.VOICE -> "Voice"
+                            InputSource.OVERLAY -> "Floating Orb"
+                            InputSource.WAKE -> "Hey Nova"
+                            InputSource.TEXT -> ""
+                        }
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier.padding(bottom = 3.dp)
@@ -659,7 +929,7 @@ private fun MessageBubble(
                             )
                             Spacer(Modifier.width(4.dp))
                             Text(
-                                text = "Voice",
+                                text = sourceLabel,
                                 fontSize = 10.sp,
                                 color = Color.White.copy(alpha = 0.78f)
                             )
@@ -736,26 +1006,6 @@ private fun ActionBadgeChip(badge: ActionBadge) {
             fontWeight = FontWeight.Medium,
             color = tint
         )
-    }
-}
-
-@Composable
-private fun ThinkingBubble() {
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier
-            .clip(RoundedCornerShape(16.dp))
-            .background(BgCard)
-            .border(1.dp, BorderSoft, RoundedCornerShape(16.dp))
-            .padding(horizontal = 14.dp, vertical = 10.dp)
-    ) {
-        CircularProgressIndicator(
-            strokeWidth = 2.dp,
-            color = AccentCyan,
-            modifier = Modifier.size(14.dp)
-        )
-        Spacer(Modifier.width(10.dp))
-        Text("Thinking...", fontSize = 13.sp, color = TextSecondary)
     }
 }
 

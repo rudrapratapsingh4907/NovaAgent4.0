@@ -13,8 +13,10 @@ import android.provider.AlarmClock
 import android.provider.CalendarContract
 import android.provider.MediaStore
 import android.provider.Settings
+import com.nova.agent.accessibility.NovaAccessibilityService
 import com.nova.agent.data.ActionExecutionResult
 import com.nova.agent.data.NoteItem
+import kotlinx.coroutines.delay
 import org.json.JSONObject
 import java.net.URLEncoder
 import java.text.SimpleDateFormat
@@ -29,7 +31,7 @@ class ActionExecutor(
     private val getNotes: () -> List<NoteItem>
 ) {
 
-    fun execute(toolName: String, args: JSONObject): ActionExecutionResult {
+    suspend fun execute(toolName: String, args: JSONObject): ActionExecutionResult {
         return when (toolName) {
             "open_app" -> openApp(args.optString("app_name"))
             "open_website" -> openWebsite(args.optString("url_or_query"))
@@ -68,12 +70,82 @@ class ActionExecutor(
             )
             "get_device_status" -> getDeviceStatus()
             "calculate_math" -> calculateMath(args.optString("expression"))
+
+            // Screen control & UI automation (AccessibilityService)
+            "read_screen" -> readScreen()
+            "click_element" -> requireAccessibility { it.clickElement(args.optInt("element_id", -1)) }
+            "click_text" -> requireAccessibility { it.clickByText(args.optString("text")) }
+            "long_press_element" -> requireAccessibility { it.longPressElement(args.optInt("element_id", -1)) }
+            "type_text" -> requireAccessibility {
+                it.typeText(
+                    elementId = args.optInt("element_id", -1),
+                    text = args.optString("text"),
+                    pressEnter = args.optBoolean("press_enter", false),
+                    clearFirst = args.optBoolean("clear_first", true)
+                )
+            }
+            "press_enter" -> requireAccessibility { it.pressEnter() }
+            "tap_coordinates" -> requireAccessibility {
+                it.tapCoordinates(args.optInt("x", 0), args.optInt("y", 0))
+            }
+            "scroll_screen" -> requireAccessibility { it.scroll(args.optString("direction", "down")) }
+            "swipe_screen" -> requireAccessibility {
+                it.swipe(
+                    startX = args.optInt("start_x", 500),
+                    startY = args.optInt("start_y", 1400),
+                    endX = args.optInt("end_x", 500),
+                    endY = args.optInt("end_y", 500),
+                    durationMs = args.optLong("duration_ms", 350L)
+                )
+            }
+            "press_back" -> requireAccessibility { it.goBack() }
+            "press_home" -> requireAccessibility { it.goHome() }
+            "open_recents" -> requireAccessibility { it.openRecents() }
+            "open_notifications" -> requireAccessibility { it.openNotifications() }
+            "wait_seconds" -> {
+                val secs = args.optDouble("seconds", 1.5).coerceIn(0.3, 10.0)
+                delay((secs * 1000).toLong())
+                ActionExecutionResult(true, "Waited ${secs}s", "Waited $secs seconds for the screen to update.")
+            }
+
             else -> ActionExecutionResult(
                 success = false,
-                badgeLabel = "Unknown action: $toolName",
+                badgeLabel = "Unknown: $toolName",
                 summary = "The action '$toolName' is not supported."
             )
         }
+    }
+
+    private suspend fun requireAccessibility(
+        block: suspend (NovaAccessibilityService) -> ActionExecutionResult
+    ): ActionExecutionResult {
+        val service = NovaAccessibilityService.getInstance()
+            ?: return ActionExecutionResult(
+                success = false,
+                badgeLabel = "Screen Control off",
+                summary = "Nova Screen Control (Accessibility) is not enabled yet. Enable 'Nova Agent Screen Control' in Android Accessibility settings so I can read and control apps."
+            )
+        return block(service)
+    }
+
+    suspend fun readScreen(): ActionExecutionResult {
+        return requireAccessibility { service ->
+            val snap = service.captureSnapshot(includeScreenshot = false)
+                ?: return@requireAccessibility ActionExecutionResult(
+                    false,
+                    "Screen unreadable",
+                    "Could not read the active window."
+                )
+            ActionExecutionResult(
+                success = true,
+                badgeLabel = "Read ${snap.appLabel}",
+                summary = snap.compactDescription
+            )
+        }
+    }
+
+    suspend fun describeScreenBrief(): ActionExecutionResult {
+        return requireAccessibility { it.describeScreenBrief() }
     }
 
     private fun launchIntent(intent: Intent): Boolean {
@@ -91,13 +163,12 @@ class ActionExecutor(
         }
         val lower = name.lowercase(Locale.getDefault())
 
-        // Special quick system shortcuts
         when (lower) {
             "camera", "cam" -> {
                 val ok = launchIntent(Intent(MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA)) ||
                     launchByPackage("com.android.camera")
                 return if (ok) {
-                    ActionExecutionResult(true, "Opened Camera", "Opened the Camera app.")
+                    ActionExecutionResult(true, "Opened Camera", "Opened the Camera app.", waitAfterMs = 1500L)
                 } else {
                     ActionExecutionResult(false, "Camera unavailable", "Couldn't open the Camera app on this device.")
                 }
@@ -105,24 +176,24 @@ class ActionExecutor(
             "settings", "setting" -> return openSettings("main")
             "phone", "dialer", "calls" -> {
                 val ok = launchIntent(Intent(Intent.ACTION_DIAL))
-                return if (ok) ActionExecutionResult(true, "Opened Phone", "Opened the Phone dialer.")
+                return if (ok) ActionExecutionResult(true, "Opened Phone", "Opened the Phone dialer.", waitAfterMs = 1300L)
                 else ActionExecutionResult(false, "Phone unavailable", "Couldn't open the Phone app.")
             }
             "messages", "sms", "text" -> {
                 val ok = launchIntent(Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:")))
-                return if (ok) ActionExecutionResult(true, "Opened Messages", "Opened your messaging app.")
+                return if (ok) ActionExecutionResult(true, "Opened Messages", "Opened your messaging app.", waitAfterMs = 1300L)
                 else ActionExecutionResult(false, "Messages unavailable", "Couldn't open Messages.")
             }
             "clock", "alarm", "alarms" -> {
                 val ok = launchIntent(Intent(AlarmClock.ACTION_SHOW_ALARMS))
-                return if (ok) ActionExecutionResult(true, "Opened Clock", "Opened the Clock app.")
+                return if (ok) ActionExecutionResult(true, "Opened Clock", "Opened the Clock app.", waitAfterMs = 1300L)
                 else ActionExecutionResult(false, "Clock unavailable", "Couldn't open the Clock app.")
             }
         }
 
-        // Known friendly package aliases
         val aliasMap = mapOf(
             "youtube" to "com.google.android.youtube",
+            "yt" to "com.google.android.youtube",
             "whatsapp" to "com.whatsapp",
             "chrome" to "com.android.chrome",
             "browser" to "com.android.chrome",
@@ -132,6 +203,7 @@ class ActionExecutor(
             "email" to "com.google.android.gm",
             "spotify" to "com.spotify.music",
             "instagram" to "com.instagram.android",
+            "insta" to "com.instagram.android",
             "play store" to "com.android.vending",
             "playstore" to "com.android.vending",
             "calendar" to "com.google.android.calendar",
@@ -144,17 +216,27 @@ class ActionExecutor(
             "google" to "com.google.android.googlequicksearchbox",
             "drive" to "com.google.android.apps.docs",
             "notes" to "com.google.android.keep",
-            "keep" to "com.google.android.keep"
+            "keep" to "com.google.android.keep",
+            "paytm" to "net.one97.paytm",
+            "phonepe" to "com.phonepe.app",
+            "gpay" to "com.google.android.apps.nbu.paisa.user",
+            "google pay" to "com.google.android.apps.nbu.paisa.user",
+            "amazon" to "in.amazon.mShop.android.shopping",
+            "flipkart" to "com.flipkart.android",
+            "zomato" to "com.application.zomato",
+            "swiggy" to "in.swiggy.android",
+            "snapchat" to "com.snapchat.android",
+            "x" to "com.twitter.android",
+            "twitter" to "com.twitter.android"
         )
 
         aliasMap[lower]?.let { pkg ->
             if (launchByPackage(pkg)) {
                 val display = name.replaceFirstChar { it.uppercaseChar() }
-                return ActionExecutionResult(true, "Opened $display", "Opened $display.")
+                return ActionExecutionResult(true, "Opened $display", "Opened $display.", waitAfterMs = 1600L)
             }
         }
 
-        // Search all launchable apps installed on the device
         val pm = context.packageManager
         val launcherIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
         val apps = pm.queryIntentActivities(launcherIntent, PackageManager.MATCH_DEFAULT_ONLY)
@@ -171,7 +253,7 @@ class ActionExecutor(
             val label = partialMatch.loadLabel(pm).toString()
             val launched = launchByPackage(partialMatch.activityInfo.packageName)
             if (launched) {
-                return ActionExecutionResult(true, "Opened $label", "Opened $label.")
+                return ActionExecutionResult(true, "Opened $label", "Opened $label.", waitAfterMs = 1600L)
             }
         }
 
@@ -205,7 +287,7 @@ class ActionExecutor(
         val ok = launchIntent(Intent(Intent.ACTION_VIEW, Uri.parse(finalUrl)))
         val label = if (isUrl) "Opened $trimmed" else "Searched: $trimmed"
         val summary = if (isUrl) "Opening $trimmed in your browser." else "Searching Google for \"$trimmed\"."
-        return if (ok) ActionExecutionResult(true, label, summary)
+        return if (ok) ActionExecutionResult(true, label, summary, waitAfterMs = 1700L)
         else ActionExecutionResult(false, "Browser unavailable", "Could not open a web browser.")
     }
 
@@ -218,7 +300,7 @@ class ActionExecutor(
         }
         val ok = launchIntent(intent) || launchIntent(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
         return if (ok) {
-            ActionExecutionResult(true, "YouTube: $query", "Searching YouTube for \"$query\".")
+            ActionExecutionResult(true, "YouTube: $query", "Searching YouTube for \"$query\".", waitAfterMs = 1800L)
         } else {
             ActionExecutionResult(false, "YouTube unavailable", "Could not search YouTube right now.")
         }
@@ -265,7 +347,7 @@ class ActionExecutor(
         }
         val formatted = formatTime12Hour(h, m)
         return if (launchIntent(intent)) {
-            ActionExecutionResult(true, "Alarm set: $formatted", "Opening Clock to set an alarm for $formatted.")
+            ActionExecutionResult(true, "Alarm set: $formatted", "Opening Clock to set an alarm for $formatted.", waitAfterMs = 1200L)
         } else {
             ActionExecutionResult(false, "Alarm failed", "No clock app found to set the alarm.")
         }
@@ -280,7 +362,7 @@ class ActionExecutor(
         }
         val durationText = formatDuration(total)
         return if (launchIntent(intent)) {
-            ActionExecutionResult(true, "Timer set: $durationText", "Timer started for $durationText.")
+            ActionExecutionResult(true, "Timer set: $durationText", "Timer started for $durationText.", waitAfterMs = 1200L)
         } else {
             ActionExecutionResult(false, "Timer failed", "No clock app found to start the timer.")
         }
@@ -293,7 +375,7 @@ class ActionExecutor(
         }
         val intent = Intent(Intent.ACTION_DIAL, Uri.parse("tel:$cleaned"))
         return if (launchIntent(intent)) {
-            ActionExecutionResult(true, "Dialing $cleaned", "Opened the dialer with $cleaned.")
+            ActionExecutionResult(true, "Dialing $cleaned", "Opened the dialer with $cleaned.", waitAfterMs = 1200L)
         } else {
             ActionExecutionResult(false, "Dialer unavailable", "Could not open the phone dialer.")
         }
@@ -306,7 +388,7 @@ class ActionExecutor(
         }
         return if (launchIntent(intent)) {
             val label = if (num.isNotEmpty()) "SMS ready: $num" else "SMS composer opened"
-            ActionExecutionResult(true, label, "Opened your SMS app with the message ready to send.")
+            ActionExecutionResult(true, label, "Opened your SMS app with the message ready.", waitAfterMs = 1400L)
         } else {
             ActionExecutionResult(false, "SMS unavailable", "Could not open your messaging app.")
         }
@@ -325,7 +407,7 @@ class ActionExecutor(
         }
         val ok = launchIntent(intent) || launchIntent(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
         return if (ok) {
-            ActionExecutionResult(true, "WhatsApp opened", "Opened WhatsApp with your message ready.")
+            ActionExecutionResult(true, "WhatsApp opened", "Opened WhatsApp with your message ready.", waitAfterMs = 1600L)
         } else {
             ActionExecutionResult(false, "WhatsApp unavailable", "Could not open WhatsApp on this device.")
         }
@@ -386,10 +468,11 @@ class ActionExecutor(
             "airplane", "flight" -> Settings.ACTION_AIRPLANE_MODE_SETTINGS to "Airplane Mode"
             "apps", "applications" -> Settings.ACTION_APPLICATION_SETTINGS to "App Settings"
             "location", "gps" -> Settings.ACTION_LOCATION_SOURCE_SETTINGS to "Location Settings"
+            "accessibility" -> Settings.ACTION_ACCESSIBILITY_SETTINGS to "Accessibility Settings"
             else -> Settings.ACTION_SETTINGS to "Settings"
         }
         return if (launchIntent(Intent(action))) {
-            ActionExecutionResult(true, "Opened $label", "Opened $label.")
+            ActionExecutionResult(true, "Opened $label", "Opened $label.", waitAfterMs = 1300L)
         } else {
             ActionExecutionResult(false, "Settings unavailable", "Could not open $label.")
         }
@@ -452,7 +535,7 @@ class ActionExecutor(
             putExtra(CalendarContract.EXTRA_EVENT_END_TIME, end)
         }
         return if (launchIntent(intent)) {
-            ActionExecutionResult(true, "Calendar opened", "Opened Calendar to save \"${title.ifBlank { "New Event" }}\".")
+            ActionExecutionResult(true, "Calendar opened", "Opened Calendar to save \"${title.ifBlank { "New Event" }}\".", waitAfterMs = 1200L)
         } else {
             ActionExecutionResult(false, "Calendar unavailable", "No calendar app found on this device.")
         }

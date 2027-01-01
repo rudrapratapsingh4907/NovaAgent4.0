@@ -1,203 +1,81 @@
 package com.nova.agent.ui
 
 import android.app.Application
+import android.provider.Settings
 import androidx.lifecycle.AndroidViewModel
-import androidx.lifecycle.viewModelScope
-import com.nova.agent.agent.ActionExecutor
-import com.nova.agent.agent.GeminiAgentClient
-import com.nova.agent.agent.LocalAgentBrain
+import com.nova.agent.NovaApplication
 import com.nova.agent.data.AppSettings
 import com.nova.agent.data.ChatMessage
 import com.nova.agent.data.InputSource
-import com.nova.agent.data.MessageSender
+import com.nova.agent.data.LiveAgentState
 import com.nova.agent.data.NoteItem
-import com.nova.agent.data.StorageRepository
-import com.nova.agent.voice.VoiceManager
-import kotlinx.coroutines.flow.MutableStateFlow
+import com.nova.agent.service.NovaOverlayService
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.launch
 
 class AgentViewModel(application: Application) : AndroidViewModel(application) {
 
-    private val storage = StorageRepository(application)
+    private val controller = (application as NovaApplication).controller
 
-    private val _settings = MutableStateFlow(storage.loadSettings())
-    val settings: StateFlow<AppSettings> = _settings.asStateFlow()
+    val settings: StateFlow<AppSettings> = controller.settings
+    val notes: StateFlow<List<NoteItem>> = controller.notes
+    val messages: StateFlow<List<ChatMessage>> = controller.messages
+    val isThinking: StateFlow<Boolean> = controller.isThinking
+    val statusBanner: StateFlow<String?> = controller.statusBanner
+    val liveState: StateFlow<LiveAgentState> = controller.liveState
 
-    private val _notes = MutableStateFlow(storage.loadNotes())
-    val notes: StateFlow<List<NoteItem>> = _notes.asStateFlow()
+    val isListening: StateFlow<Boolean> = controller.isListening
+    val isWakeListening: StateFlow<Boolean> = controller.isWakeListening
+    val partialTranscript: StateFlow<String> = controller.partialTranscript
+    val isSpeaking: StateFlow<Boolean> = controller.isSpeaking
+    val rmsLevel: StateFlow<Float> = controller.rmsLevel
+    val isAccessibilityEnabled: StateFlow<Boolean> = controller.isAccessibilityEnabled
+    val isOverlayServiceRunning: StateFlow<Boolean> = NovaOverlayService.isRunning
 
-    private val _messages = MutableStateFlow(storage.loadMessages())
-    val messages: StateFlow<List<ChatMessage>> = _messages.asStateFlow()
+    fun dismissBanner() = controller.dismissBanner()
 
-    private val _isThinking = MutableStateFlow(false)
-    val isThinking: StateFlow<Boolean> = _isThinking.asStateFlow()
+    fun toggleListening() = controller.toggleListening(InputSource.VOICE)
 
-    private val _statusBanner = MutableStateFlow<String?>(null)
-    val statusBanner: StateFlow<String?> = _statusBanner.asStateFlow()
+    fun stopListening() = controller.stopListening()
 
-    private val actionExecutor = ActionExecutor(
-        context = application,
-        onNotesChanged = { updated ->
-            _notes.value = updated
-            storage.saveNotes(updated)
-        },
-        getNotes = { _notes.value }
-    )
+    fun stopSpeaking() = controller.stopSpeaking()
 
-    private val localBrain = LocalAgentBrain(actionExecutor)
-    private val geminiClient = GeminiAgentClient(actionExecutor)
+    fun cancelActiveTask() = controller.cancelActiveTask()
 
-    private val voiceManager = VoiceManager(
-        context = application,
-        onTranscriptReady = { transcript ->
-            sendMessage(transcript, InputSource.VOICE)
-        },
-        onVoiceError = { errorMsg ->
-            _statusBanner.value = errorMsg
-        }
-    )
+    fun respondToConfirmation(approved: Boolean) = controller.respondToConfirmation(approved)
 
-    val isListening: StateFlow<Boolean> = voiceManager.isListening
-    val partialTranscript: StateFlow<String> = voiceManager.partialTranscript
-    val isSpeaking: StateFlow<Boolean> = voiceManager.isSpeaking
-    val rmsLevel: StateFlow<Float> = voiceManager.rmsLevel
-
-    init {
-        voiceManager.setSpeechRate(_settings.value.speechRate)
-    }
-
-    fun dismissBanner() {
-        _statusBanner.value = null
-    }
-
-    fun toggleListening() {
-        if (voiceManager.isListening.value) {
-            voiceManager.stopListening()
-        } else {
-            _statusBanner.value = null
-            voiceManager.startListening()
-        }
-    }
-
-    fun stopListening() {
-        voiceManager.stopListening()
-    }
-
-    fun stopSpeaking() {
-        voiceManager.stopSpeaking()
-    }
-
-    fun toggleAutoSpeak() {
-        val updated = _settings.value.copy(autoSpeak = !_settings.value.autoSpeak)
-        saveSettings(updated)
-        if (!updated.autoSpeak) {
-            voiceManager.stopSpeaking()
-        }
-    }
+    fun toggleAutoSpeak() = controller.toggleAutoSpeak()
 
     fun saveSettings(newSettings: AppSettings) {
-        _settings.value = newSettings
-        storage.saveSettings(newSettings)
-        voiceManager.setSpeechRate(newSettings.speechRate)
-    }
-
-    fun speakMessage(text: String) {
-        voiceManager.speak(text)
-    }
-
-    fun sendMessage(rawText: String, source: InputSource = InputSource.TEXT) {
-        val trimmed = rawText.trim()
-        if (trimmed.isEmpty() || _isThinking.value) return
-
-        voiceManager.stopSpeaking()
-        _statusBanner.value = null
-
-        val userMsg = ChatMessage(
-            sender = MessageSender.USER,
-            text = trimmed,
-            source = source
-        )
-        val historyBefore = _messages.value
-        appendMessage(userMsg)
-        _isThinking.value = true
-
-        viewModelScope.launch {
-            val currentSettings = _settings.value
-            val response = if (currentSettings.geminiApiKey.isNotBlank()) {
-                runCatching {
-                    geminiClient.chat(
-                        apiKey = currentSettings.geminiApiKey,
-                        model = currentSettings.geminiModel,
-                        userName = currentSettings.userName,
-                        history = historyBefore,
-                        latestUserText = trimmed
-                    )
-                }.getOrElse { error ->
-                    val fallback = localBrain.process(trimmed, currentSettings.userName)
-                    val note = if (fallback.actions.isNotEmpty()) {
-                        fallback.reply
-                    } else {
-                        "Gemini connection issue (${error.localizedMessage ?: "error"}). Running in built-in mode instead:\n\n${fallback.reply}"
-                    }
-                    fallback.copy(reply = note, usedGemini = false)
-                }
-            } else {
-                localBrain.process(trimmed, currentSettings.userName)
-            }
-
-            val agentMsg = ChatMessage(
-                sender = MessageSender.AGENT,
-                text = response.reply,
-                actions = response.actions,
-                usedGemini = response.usedGemini
-            )
-            appendMessage(agentMsg)
-            _isThinking.value = false
-
-            if (currentSettings.autoSpeak) {
-                voiceManager.speak(response.reply)
-            }
+        controller.saveSettings(newSettings)
+        val app = getApplication<Application>()
+        if (newSettings.overlayEnabled || newSettings.wakeWordEnabled) {
+            NovaOverlayService.start(app, NovaOverlayService.ACTION_REFRESH_OVERLAY)
+        } else {
+            NovaOverlayService.stop(app)
         }
     }
 
-    fun addNoteManually(content: String) {
-        val clean = content.trim()
-        if (clean.isEmpty()) return
-        val updated = listOf(NoteItem(content = clean)) + _notes.value
-        _notes.value = updated
-        storage.saveNotes(updated)
-    }
-
-    fun toggleNoteDone(id: String) {
-        val updated = _notes.value.map {
-            if (it.id == id) it.copy(isDone = !it.isDone) else it
+    fun toggleOverlayQuick(): Boolean {
+        val app = getApplication<Application>()
+        if (!Settings.canDrawOverlays(app)) {
+            return false
         }
-        _notes.value = updated
-        storage.saveNotes(updated)
+        val cur = settings.value
+        val next = cur.copy(overlayEnabled = !cur.overlayEnabled)
+        saveSettings(next)
+        return true
     }
 
-    fun deleteNoteById(id: String) {
-        val updated = _notes.value.filterNot { it.id == id }
-        _notes.value = updated
-        storage.saveNotes(updated)
-    }
+    fun speakMessage(text: String) = controller.speakMessage(text)
 
-    fun clearChat() {
-        voiceManager.stopSpeaking()
-        _messages.value = emptyList()
-        storage.clearMessages()
-    }
+    fun sendMessage(rawText: String, source: InputSource = InputSource.TEXT) =
+        controller.sendMessage(rawText, source)
 
-    private fun appendMessage(message: ChatMessage) {
-        val updated = _messages.value + message
-        _messages.value = updated
-        storage.saveMessages(updated)
-    }
+    fun addNoteManually(content: String) = controller.addNoteManually(content)
 
-    override fun onCleared() {
-        voiceManager.release()
-        super.onCleared()
-    }
+    fun toggleNoteDone(id: String) = controller.toggleNoteDone(id)
+
+    fun deleteNoteById(id: String) = controller.deleteNoteById(id)
+
+    fun clearChat() = controller.clearChat()
 }

@@ -1,3 +1,7 @@
 <resources>
     <string name="app_name">Nova Agent</string>
+    <string name="accessibility_service_label">Nova Agent Screen Control</string>
+    <string name="accessibility_service_description">Lets Nova Agent read what is on your screen, explain it to you, and perform taps, typing, scrolling, and navigation in any app when you ask.</string>
+    <string name="overlay_channel_name">Nova Background Assistant</string>
+    <string name="overlay_channel_description">Keeps Nova voice orb and autonomous task controls running over other apps.</string>
 </resources>
