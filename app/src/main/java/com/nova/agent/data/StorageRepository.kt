@@ -7,23 +7,34 @@ import org.json.JSONObject
 class StorageRepository(context: Context) {
     private val store = context.getSharedPreferences("nova_storage", Context.MODE_PRIVATE)
 
-    fun loadSettings(): AppSettings = AppSettings(
-        geminiApiKey = store.getString("api_key", "").orEmpty(),
-        geminiModel = store.getString("model", "gemini-2.5-flash") ?: "gemini-2.5-flash",
-        autoSpeak = store.getBoolean("auto_speak", true),
-        speechRate = store.getFloat("speech_rate", 1.0f),
-        userName = store.getString("user_name", "").orEmpty(),
-        overlayEnabled = store.getBoolean("overlay_enabled", false),
-        wakeWordEnabled = store.getBoolean("wake_word_enabled", false),
-        useScreenVision = store.getBoolean("use_screen_vision", true),
-        speakStepUpdates = store.getBoolean("speak_step_updates", false),
-        maxAgentSteps = store.getInt("max_agent_steps", 12).coerceIn(3, 25)
-    )
+    fun loadSettings(): AppSettings {
+        val savedModel = store.getString("model", "gemini-helium")?.trim().orEmpty()
+        val effectiveModel = if (savedModel.isEmpty() ||
+            savedModel.equals("gemini-2.5-flash", ignoreCase = true) ||
+            savedModel.equals("gemini-2.5-flash-lite", ignoreCase = true)
+        ) {
+            "gemini-helium"
+        } else {
+            savedModel
+        }
+        return AppSettings(
+            geminiApiKey = store.getString("api_key", "").orEmpty(),
+            geminiModel = effectiveModel,
+            autoSpeak = store.getBoolean("auto_speak", true),
+            speechRate = store.getFloat("speech_rate", 1.0f),
+            userName = store.getString("user_name", "").orEmpty(),
+            overlayEnabled = store.getBoolean("overlay_enabled", false),
+            wakeWordEnabled = store.getBoolean("wake_word_enabled", false),
+            useScreenVision = store.getBoolean("use_screen_vision", true),
+            speakStepUpdates = store.getBoolean("speak_step_updates", false),
+            maxAgentSteps = store.getInt("max_agent_steps", 12).coerceIn(3, 25)
+        )
+    }
 
     fun saveSettings(s: AppSettings) {
         store.edit()
             .putString("api_key", s.geminiApiKey.trim())
-            .putString("model", s.geminiModel.trim().ifEmpty { "gemini-2.5-flash" })
+            .putString("model", s.geminiModel.trim().ifEmpty { "gemini-helium" })
             .putBoolean("auto_speak", s.autoSpeak)
             .putFloat("speech_rate", s.speechRate.coerceIn(0.6f, 1.8f))
             .putString("user_name", s.userName.trim())

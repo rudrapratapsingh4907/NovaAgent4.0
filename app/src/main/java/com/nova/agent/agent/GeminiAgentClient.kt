@@ -38,7 +38,7 @@ class GeminiAgentClient(private val executor: ActionExecutor) {
         useScreenVision: Boolean = true,
         callbacks: AgentStepCallbacks = AgentStepCallbacks()
     ): AgentResponse = withContext(Dispatchers.IO) {
-        val cleanModel = model.trim().ifBlank { "gemini-2.5-flash" }
+        val cleanModel = model.trim().ifBlank { "gemini-helium" }
         val url = "https://generativelanguage.googleapis.com/v1beta/models/$cleanModel:generateContent?key=${apiKey.trim()}"
         val accessibilityService = NovaAccessibilityService.getInstance()
         val hasScreenControl = accessibilityService != null
