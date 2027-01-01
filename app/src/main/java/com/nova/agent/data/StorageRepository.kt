@@ -12,7 +12,12 @@ class StorageRepository(context: Context) {
         geminiModel = store.getString("model", "gemini-2.5-flash") ?: "gemini-2.5-flash",
         autoSpeak = store.getBoolean("auto_speak", true),
         speechRate = store.getFloat("speech_rate", 1.0f),
-        userName = store.getString("user_name", "").orEmpty()
+        userName = store.getString("user_name", "").orEmpty(),
+        overlayEnabled = store.getBoolean("overlay_enabled", false),
+        wakeWordEnabled = store.getBoolean("wake_word_enabled", false),
+        useScreenVision = store.getBoolean("use_screen_vision", true),
+        speakStepUpdates = store.getBoolean("speak_step_updates", false),
+        maxAgentSteps = store.getInt("max_agent_steps", 12).coerceIn(3, 25)
     )
 
     fun saveSettings(s: AppSettings) {
@@ -22,6 +27,11 @@ class StorageRepository(context: Context) {
             .putBoolean("auto_speak", s.autoSpeak)
             .putFloat("speech_rate", s.speechRate.coerceIn(0.6f, 1.8f))
             .putString("user_name", s.userName.trim())
+            .putBoolean("overlay_enabled", s.overlayEnabled)
+            .putBoolean("wake_word_enabled", s.wakeWordEnabled)
+            .putBoolean("use_screen_vision", s.useScreenVision)
+            .putBoolean("speak_step_updates", s.speakStepUpdates)
+            .putInt("max_agent_steps", s.maxAgentSteps.coerceIn(3, 25))
             .apply()
     }
 
@@ -66,12 +76,14 @@ class StorageRepository(context: Context) {
                     val b = actArr.getJSONObject(k)
                     ActionBadge(b.getString("label"), b.optBoolean("ok", true))
                 }
+                val sourceName = o.optString("src", "TEXT")
+                val src = runCatching { InputSource.valueOf(sourceName) }.getOrDefault(InputSource.TEXT)
                 ChatMessage(
                     id = o.getString("id"),
                     sender = if (o.optString("who") == "USER") MessageSender.USER else MessageSender.AGENT,
                     text = o.getString("msg"),
                     timestamp = o.optLong("ts", System.currentTimeMillis()),
-                    source = if (o.optString("src") == "VOICE") InputSource.VOICE else InputSource.TEXT,
+                    source = src,
                     actions = badges,
                     usedGemini = o.optBoolean("ai", false)
                 )
